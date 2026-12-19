@@ -25,6 +25,8 @@
 
 ## التشغيل والنشر
 
+- **نسخة الويب المنشورة**: https://turkik69.github.io/Mueen/ (GitHub Pages من فرع `main` / جذر المستودع؛ يُحوَّل تلقائيًا للنطاق المخصص الحالي لحساب GitHub). رابط الخصوصية: https://turkik69.github.io/Mueen/privacy.html
+
 - **الويب/PWA**: أي خادم ملفات ثابتة يقدّم جذر المستودع (`index.html` + `manifest.webmanifest` + `sw.js` + الأيقونات). يحتاج HTTPS للإشعارات والتثبيت.
 - **الهاتف**: راجع `MOBILE.md` لخطوات Capacitor والبناء والتوقيع.
 - **الإشعارات/Siri**: راجع `cloudflare/` لإعداد الـ Worker وقاعدة D1.
