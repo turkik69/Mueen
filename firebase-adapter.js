@@ -292,5 +292,16 @@
     return savePushToken(true);
   }
 
-  window.MueenFirebase={init,syncItems,login,register,logout,reset,enablePush,getShortcutSetup,getAccountState,syncCloudItems,get user(){return currentUser}};
+  
+  async function deleteAccount(){
+    if(!currentUser)throw new Error('LOGIN_REQUIRED');
+    const uid=currentUser.uid;
+    if(window.MueenNative?.isNative)await MueenNative.clearReminders();
+    // حذف كل بيانات المستخدم من قاعدة البيانات أولًا، ثم الحساب نفسه
+    await db.ref('mueen/users/'+uid).remove();
+    await currentUser.delete();
+    currentUser=null; updateAccountUI();
+  }
+
+  window.MueenFirebase={init,syncItems,login,register,logout,reset,enablePush,getShortcutSetup,getAccountState,syncCloudItems,deleteAccount,get user(){return currentUser}};
 })();
