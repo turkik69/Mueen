@@ -114,6 +114,10 @@
       if(!x||!x.id)continue;
       const key=String(x.id);
       if(!byId.has(key)){byId.set(key,x);changed=true}
+      else{const cur=byId.get(key);let touched=false;
+        if(x.originalText&&!cur.originalText){cur.originalText=x.originalText;touched=true}
+        if(x.source&&!cur.source){cur.source=x.source;touched=true}
+        if(touched)changed=true}
     }
     const merged=[...byId.values()];
     if(changed)await ref.set(safe(merged));

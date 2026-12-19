@@ -291,7 +291,7 @@ async function listItems(req,env){
   const rows=await env.DB.prepare("SELECT i.id,i.text,i.type,i.title,i.event_at,i.created_at,GROUP_CONCAT(r.offset_minutes) AS offsets FROM items i LEFT JOIN reminders r ON r.item_id=i.id WHERE i.uid=? AND i.source='siri' GROUP BY i.id ORDER BY i.created_at ASC").bind(user.uid).all();
   const items=(rows.results||[]).map(r=>{
     const dt=omanPartsFromMs(Number(r.event_at)||0),reminders=r.offsets?String(r.offsets).split(',').map(Number).filter(Number.isFinite):[];
-    return {id:r.id,type:r.type||'task',title:r.title||r.text||'',notes:'',date:dt.date,time:dt.time,priority:'normal',reminders:[...new Set(reminders)],done:false,created:new Date(Number(r.created_at)||Date.now()).toISOString(),source:'siri-cloudflare'};
+    return {id:r.id,type:r.type||'task',title:r.title||r.text||'',notes:'',date:dt.date,time:dt.time,priority:'normal',reminders:[...new Set(reminders)],done:false,created:new Date(Number(r.created_at)||Date.now()).toISOString(),source:'siri-cloudflare',originalText:r.text||''};
   });
   return json({ok:true,items});
 }
