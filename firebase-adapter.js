@@ -9,7 +9,7 @@
     appId:"1:162393884721:web:d0d5768c827b997c322d10"
   };
   const CLOUDFLARE_WORKER="https://mueen-reminders.turki-k69.workers.dev";
-  let app,auth,db,currentUser=null,onRemote=null,onShortcut=null,onAccount=null,started=false;
+  let app,auth,db,currentUser=null,onRemote=null,onShortcut=null,onAccount=null,started=false,siriPollTimer=null,siriSyncing=false;
   const qs=s=>document.querySelector(s);
   function state(text,ok=false){const e=qs('#cloudState');if(e){e.textContent=text;e.dataset.ok=ok?'1':'0'}}
   function safe(v){return JSON.parse(JSON.stringify(v||[]))}
@@ -26,7 +26,7 @@
         if(user){
           state('متصل بالسحابة',true); localStorage.setItem('mueen_logged_in','1');
           await mergeInitial(JSON.parse(localStorage.getItem('mueen_v1_items')||'[]')); subscribeRemote();
-          try{await syncCloudItems()}catch(e){console.warn('cloud items sync',e)}
+          try{await syncCloudItems()}catch(e){console.warn('cloud items sync',e)} startSiriPolling();
           try{
             const snap=await db.ref('mueen/users/'+user.uid+'/items').once('value');
             const latest=Array.isArray(snap.val())?snap.val():[];
@@ -34,7 +34,7 @@
           }catch(e){console.warn('initial reminder schedule sync',e)}
           await restorePushIfGranted();
         }else{
-          localStorage.removeItem('mueen_logged_in'); state('غير مسجل');
+          stopSiriPolling(); localStorage.removeItem('mueen_logged_in'); state('غير مسجل');
         }
       });
       started=true; updateAccountUI();
@@ -74,6 +74,23 @@
     return {loggedIn:true,pushEnabled:window.MueenNative?.isNative?await MueenNative.notificationState():localStorage.getItem('mueen_push_enabled')==='1',user:currentUser};
   }
 
+  // مزامنة دورية خفيفة لأوامر Siri أثناء فتح التطبيق، حتى تظهر المهمة
+  // فورًا دون إغلاق التطبيق وإعادة فتحه. تتوقف عند تسجيل الخروج.
+  function startSiriPolling(){
+    stopSiriPolling();
+    const tick=async()=>{
+      if(!currentUser||siriSyncing||document.hidden)return;
+      siriSyncing=true;
+      try{await syncCloudItems()}catch(e){console.warn('siri poll',e)}
+      siriSyncing=false;
+    };
+    siriPollTimer=setInterval(tick,20000);
+    document.addEventListener('visibilitychange',tick);
+    window.addEventListener('focus',tick);
+  }
+  function stopSiriPolling(){
+    if(siriPollTimer){clearInterval(siriPollTimer);siriPollTimer=null}
+  }
   async function syncCloudItems(){
     if(!currentUser)return {ok:false,error:'LOGIN_REQUIRED'};
     const idToken=await currentUser.getIdToken();
@@ -101,6 +118,14 @@
     const merged=[...byId.values()];
     if(changed)await ref.set(safe(merged));
     if(onRemote)onRemote(merged);
+    // تنبيه فوري داخل التطبيق عند وصول أمر Siri جديد لم يُرَ من قبل على هذا الجهاز
+    try{
+      const seen=new Set(JSON.parse(localStorage.getItem('mueen_siri_seen')||'[]'));
+      const fresh=incoming.filter(x=>x&&x.id&&!seen.has(String(x.id)));
+      incoming.forEach(x=>{if(x&&x.id)seen.add(String(x.id))});
+      localStorage.setItem('mueen_siri_seen',JSON.stringify([...seen].slice(-200)));
+      if(fresh.length&&onShortcut)onShortcut(fresh[fresh.length-1],fresh.length);
+    }catch(e){console.warn('siri seen',e)}
     return {ok:true,count:incoming.length,added:changed};
   }
 
