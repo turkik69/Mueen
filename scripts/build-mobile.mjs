@@ -4,7 +4,7 @@ await rm('www', { recursive: true, force: true });
 await mkdir('www', { recursive: true });
 let html = await readFile('index.html', 'utf8');
 html = html.replace(/<script src="https:\/\/www\.gstatic\.com\/firebasejs\/[^\"]+"><\/script>/g, '');
-html = html.replace(/<script src="firebase-adapter\.js\?v=\d+"><\/script>/, '<script src="firebase-bundle.js"></script><script src="native-bridge.js"></script><script src="firebase-adapter.js"></script>');
+html = html.replace(/<script src="firebase-adapter\.js\?v=[\w.-]+"><\/script>/, '<script src="firebase-bundle.js"></script><script src="native-bridge.js"></script><script src="firebase-adapter.js"></script>');
 if (!html.includes('native-bridge.js') || html.includes('www.gstatic.com')) throw new Error('Unexpected HTML Firebase scripts');
 await writeFile('www/index.html', html);
 for (const file of ['firebase-adapter.js', 'icon.svg', 'manifest.webmanifest']) await copyFile(file, `www/${file}`);
