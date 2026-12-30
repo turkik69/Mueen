@@ -1,3 +1,4 @@
+// UI tests use a version-agnostic firebase-adapter route.
 const {test,expect}=require('@playwright/test');
 for(const path of ['/', '/www/']){
  test(`core flow survives repeat dialogs, saves, deletes and reload: ${path}`,async({page})=>{
