@@ -2,15 +2,24 @@
 // deploy-trigger: 2026-10-16 v3.20
 import webpush from 'web-push';
 
-const JSON_HEADERS={'content-type':'application/json; charset=utf-8'};
+const JSON_HEADERS={'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY'};
+const ALLOWED_ORIGINS=new Set(['https://byyassmin.com','https://www.byyassmin.com','https://turkik69.github.io','capacitor://localhost','https://localhost','http://localhost']);
 function json(data,status=200){return new Response(JSON.stringify(data),{status,headers:JSON_HEADERS})}
-function cors(res){
+function cors(req,res){
   const h=new Headers(res.headers);
-  h.set('access-control-allow-origin','*');
-  h.set('access-control-allow-headers','content-type, authorization');
-  h.set('access-control-allow-methods','GET,POST,OPTIONS');
+  const origin=req.headers.get('origin')||'';
+  // Reflect only the app's own origins. Non-browser callers (the Siri
+  // shortcut, authenticated by its secret link key) send no Origin and
+  // need no CORS grant.
+  if(ALLOWED_ORIGINS.has(origin)){
+    h.set('access-control-allow-origin',origin);
+    h.set('vary','Origin');
+    h.set('access-control-allow-headers','content-type, authorization');
+    h.set('access-control-allow-methods','GET,POST,OPTIONS');
+  }
   return new Response(res.body,{status:res.status,headers:h});
 }
+const testCooldown=new Map();
 function randomId(prefix='m'){return prefix+'_'+Date.now().toString(36)+'_'+crypto.randomUUID().replaceAll('-','').slice(0,12)}
 function arabicDigits(s=''){return String(s).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d))}
 function omanDateParts(d=new Date()){
@@ -230,6 +239,23 @@ async function getOrCreateLink(req,env){
   if(!key){key=newLinkKey();const now=Date.now();await env.DB.prepare('INSERT INTO shortcut_links(uid,link_key,created_at,updated_at) VALUES(?,?,?,?)').bind(user.uid,key,now,now).run()}
   return json({ok:true,endpoint:new URL(req.url).origin+'/api/command?key='+encodeURIComponent(key)});
 }
+async function rotateLink(req,env){
+  const user=await verifyFirebaseUser(req);if(!user)return json({ok:false,error:'unauthorized'},401);
+  await ensureSchema(env);
+  const key=newLinkKey(),now=Date.now();
+  await env.DB.prepare('INSERT INTO shortcut_links(uid,link_key,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET link_key=excluded.link_key,updated_at=excluded.updated_at')
+    .bind(user.uid,key,now,now).run();
+  return json({ok:true,endpoint:new URL(req.url).origin+'/api/command?key='+encodeURIComponent(key)});
+}
+async function deleteAccountData(req,env){
+  const user=await verifyFirebaseUser(req);if(!user)return json({ok:false,error:'unauthorized'},401);
+  await ensureSchema(env);
+  await env.DB.prepare('DELETE FROM reminders WHERE uid=?').bind(user.uid).run();
+  await env.DB.prepare('DELETE FROM items WHERE uid=?').bind(user.uid).run();
+  await env.DB.prepare('DELETE FROM subscriptions WHERE uid=?').bind(user.uid).run();
+  await env.DB.prepare('DELETE FROM shortcut_links WHERE uid=?').bind(user.uid).run();
+  return json({ok:true});
+}
 async function uidForKey(env,key){
   await ensureSchema(env);if(!key)return null;
   const row=await env.DB.prepare('SELECT uid FROM shortcut_links WHERE link_key=?').bind(key).first();
@@ -246,6 +272,9 @@ async function readCommandText(req){
 async function ingestCommand(req,env){
   const uid=await uidForKey(env,new URL(req.url).searchParams.get('key')||'');if(!uid)return json({ok:false,error:'unauthorized'},401);
   const text=await readCommandText(req);if(!text)return json({ok:false,error:'missing_text'},400);
+  if(text.length>2000)return json({ok:false,error:'text_too_long'},413);
+  const recent=await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE uid=? AND source='siri' AND created_at>?").bind(uid,Date.now()-3600000).first();
+  if(recent&&recent.n>=120)return json({ok:false,error:'rate_limited'},429);
   const parsed=parseCommand(text),id=randomId('item'),now=Date.now();
   await env.DB.prepare('INSERT INTO items (id,uid,text,type,title,event_at,created_at,source) VALUES (?,?,?,?,?,?,?,?)')
     .bind(id,uid,text,parsed.type,parsed.title,parsed.eventAt,now,'siri').run();
@@ -265,16 +294,17 @@ async function ingestCommand(req,env){
 async function syncReminders(req,env){
   const user=await verifyFirebaseUser(req);if(!user)return json({ok:false,error:'unauthorized'},401);
   await ensureSchema(env);
-  const body=await req.json().catch(()=>null),items=Array.isArray(body&&body.items)?body.items:[],now=Date.now();
+  const body=await req.json().catch(()=>null),items=(Array.isArray(body&&body.items)?body.items:[]).slice(0,500),now=Date.now();
   await env.DB.prepare("DELETE FROM reminders WHERE uid=? AND sent=0 AND item_id IN (SELECT id FROM items WHERE uid=? AND source='app')").bind(user.uid,user.uid).run();
   await env.DB.prepare("DELETE FROM items WHERE uid=? AND source='app'").bind(user.uid).run();
   for(const it of items){
     if(!it||!it.id||it.done||!it.date||!it.time||!Array.isArray(it.reminders)||!it.reminders.length)continue;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(it.date))||!/^\d{2}:\d{2}$/.test(String(it.time)))continue;
     const eventAt=toOmanEpoch(it.date,it.time);if(!eventAt)continue;
-    const iid='app_'+String(it.id);
+    const iid='app_'+String(it.id).slice(0,128);
     await env.DB.prepare('INSERT INTO items (id,uid,text,type,title,event_at,created_at,source) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(iid,user.uid,String(it.title||''),String(it.type||'task'),String(it.title||''),eventAt,Date.parse(it.created||'')||now,'app').run();
-    const supplied=(it.reminders||[]).map(Number).filter(Number.isFinite);
+      .bind(iid,user.uid,String(it.title||'').slice(0,500),['task','event','idea','reminder'].includes(it.type)?it.type:'task',String(it.title||'').slice(0,500),eventAt,Date.parse(it.created||'')||now,'app').run();
+    const supplied=(it.reminders||[]).slice(0,10).map(Number).filter(n=>Number.isFinite(n)&&n>=0&&n<=10080);
     const smartOffsets=(supplied.length===1&&supplied[0]===0)?smartReminderOffsets(eventAt,[]):smartReminderOffsets(eventAt,supplied);
     for(const off0 of smartOffsets){
       const off=Number(off0);if(!Number.isFinite(off))continue;
@@ -288,7 +318,7 @@ async function syncReminders(req,env){
 async function listItems(req,env){
   const user=await verifyFirebaseUser(req);if(!user)return json({ok:false,error:'unauthorized'},401);
   await ensureSchema(env);
-  const rows=await env.DB.prepare("SELECT i.id,i.text,i.type,i.title,i.event_at,i.created_at,GROUP_CONCAT(r.offset_minutes) AS offsets FROM items i LEFT JOIN reminders r ON r.item_id=i.id WHERE i.uid=? AND i.source='siri' GROUP BY i.id ORDER BY i.created_at ASC").bind(user.uid).all();
+  const rows=await env.DB.prepare("SELECT i.id,i.text,i.type,i.title,i.event_at,i.created_at,GROUP_CONCAT(r.offset_minutes) AS offsets FROM items i LEFT JOIN reminders r ON r.item_id=i.id WHERE i.uid=? AND i.source='siri' GROUP BY i.id ORDER BY i.created_at ASC LIMIT 500").bind(user.uid).all();
   const items=(rows.results||[]).map(r=>{
     const dt=omanPartsFromMs(Number(r.event_at)||0),reminders=r.offsets?String(r.offsets).split(',').map(Number).filter(Number.isFinite):[];
     return {id:r.id,type:r.type||'task',title:r.title||r.text||'',notes:'',date:dt.date,time:dt.time,priority:'normal',reminders:[...new Set(reminders)],done:false,created:new Date(Number(r.created_at)||Date.now()).toISOString(),source:'siri-cloudflare',originalText:r.text||''};
@@ -300,6 +330,11 @@ async function subscribe(req,env){
   await ensureSchema(env);
   const body=await req.json().catch(()=>null),s=body&&body.subscription;
   if(!s||!s.endpoint||!s.keys?.p256dh||!s.keys?.auth)return json({ok:false,error:'bad_subscription'},400);
+  let ep;try{ep=new URL(String(s.endpoint))}catch{return json({ok:false,error:'bad_subscription'},400)}
+  const pushHost=ep.hostname.toLowerCase();
+  const pushOk=ep.protocol==='https:'&&(pushHost==='fcm.googleapis.com'||pushHost.endsWith('.push.apple.com')||pushHost==='updates.push.services.mozilla.com'||pushHost.endsWith('.notify.windows.com'));
+  if(!pushOk||String(s.endpoint).length>1000||String(s.keys.p256dh).length>500||String(s.keys.auth).length>200)
+    return json({ok:false,error:'bad_subscription'},400);
   const now=Date.now();
   await env.DB.prepare('INSERT INTO subscriptions(endpoint,uid,p256dh,auth,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET uid=excluded.uid,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=excluded.updated_at')
     .bind(s.endpoint,user.uid,s.keys.p256dh,s.keys.auth,now,now).run();
@@ -339,6 +374,9 @@ async function sendPushForUid(env,uid,payload){
 }
 async function testMe(req,env){
   const user=await verifyFirebaseUser(req);if(!user)return json({ok:false,error:'unauthorized'},401);
+  const last=testCooldown.get(user.uid)||0;
+  if(Date.now()-last<30000)return json({ok:false,error:'rate_limited'},429);
+  testCooldown.set(user.uid,Date.now());
   const result=await sendPushForUid(env,user.uid,{title:'مُعين',body:'اختبار خادم مُعين: الإشعارات الخارجية تعمل.',tag:'mueen-server-test',url:'https://turkik69.github.io/Mueen/'});
   if(result.ok<1)return json({ok:false,error:'NO_ACTIVE_PUSH',result},409);
   return json({ok:true,result});
@@ -357,22 +395,25 @@ async function processDue(env){
 }
 export default {
   async fetch(req,env){
-    if(req.method==='OPTIONS')return cors(new Response(null,{status:204}));
+    if(req.method==='OPTIONS')return cors(req,new Response(null,{status:204,headers:JSON_HEADERS}));
     try{
       await ensureSchema(env);
       const url=new URL(req.url);let res;
       if(url.pathname==='/api/config'&&req.method==='GET')res=json({ok:true,vapidPublicKey:env.VAPID_PUBLIC_KEY});
       else if(url.pathname==='/api/link'&&req.method==='POST')res=await getOrCreateLink(req,env);
+      else if(url.pathname==='/api/link/rotate'&&req.method==='POST')res=await rotateLink(req,env);
+      else if(url.pathname==='/api/account/delete'&&req.method==='POST')res=await deleteAccountData(req,env);
       else if(url.pathname==='/api/command'&&(req.method==='POST'||req.method==='GET'))res=await ingestCommand(req,env);
       else if(url.pathname==='/api/subscribe'&&req.method==='POST')res=await subscribe(req,env);
       else if(url.pathname==='/api/items'&&req.method==='POST')res=await listItems(req,env);
       else if(url.pathname==='/api/reminders/sync'&&req.method==='POST')res=await syncReminders(req,env);
       else if(url.pathname==='/api/test-me'&&req.method==='POST')res=await testMe(req,env);
-      else if(url.pathname==='/health')res=json({ok:true,service:'mueen-reminders',version:'3.20'});
+      else if(url.pathname==='/health')res=json({ok:true,service:'mueen-reminders',version:'3.21-security'});
       else res=json({ok:false,error:'not_found'},404);
-      return cors(res);
+      return cors(req,res);
     }catch(e){
-      return cors(json({ok:false,error:'WORKER_RUNTIME',detail:String(e?.message||e||'unknown').slice(0,180)},500));
+      console.error('worker error',String(e?.message||e).slice(0,180));
+      return cors(req,json({ok:false,error:'WORKER_RUNTIME'},500));
     }
   },
   async scheduled(_event,env,ctx){ctx.waitUntil(processDue(env))}

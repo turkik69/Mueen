@@ -69,6 +69,18 @@
     return {uid:currentUser.uid,endpoint:data.endpoint,token:''};
   }
 
+  async function rotateShortcutLink(){
+    if(!currentUser)throw new Error('LOGIN_REQUIRED');
+    const idToken=await currentUser.getIdToken();
+    const res=await fetch(CLOUDFLARE_WORKER+'/api/link/rotate',{
+      method:'POST',
+      headers:{'authorization':'Bearer '+idToken}
+    });
+    if(!res.ok)throw new Error('SHORTCUT_ROTATE_FAILED');
+    const data=await res.json();
+    return {uid:currentUser.uid,endpoint:data.endpoint,token:''};
+  }
+
   async function getAccountState(){
     if(!currentUser)return {loggedIn:false,pushEnabled:false};
     return {loggedIn:true,pushEnabled:window.MueenNative?.isNative?await MueenNative.notificationState():localStorage.getItem('mueen_push_enabled')==='1',user:currentUser};
@@ -326,11 +338,20 @@
     if(!currentUser)throw new Error('LOGIN_REQUIRED');
     const uid=currentUser.uid;
     if(window.MueenNative?.isNative)await MueenNative.clearReminders();
-    // حذف كل بيانات المستخدم من قاعدة البيانات أولًا، ثم الحساب نفسه
+    // حذف بيانات خادم التذكيرات (العناصر والاشتراكات ورابط Siri) أولًا،
+    // حتى لا تستمر التذكيرات بعد حذف الحساب. إن فشل الخادم نتوقف قبل
+    // حذف الحساب نفسه حتى يمكن إعادة المحاولة.
+    const idToken=await currentUser.getIdToken();
+    const purge=await fetch(CLOUDFLARE_WORKER+'/api/account/delete',{
+      method:'POST',
+      headers:{'authorization':'Bearer '+idToken}
+    });
+    if(!purge.ok)throw new Error('WORKER_PURGE_FAILED');
+    // حذف كل بيانات المستخدم من قاعدة البيانات، ثم الحساب نفسه
     await db.ref('mueen/users/'+uid).remove();
     await currentUser.delete();
     currentUser=null; updateAccountUI();
   }
 
-  window.MueenFirebase={init,syncItems,login,register,logout,reset,enablePush,getShortcutSetup,getAccountState,syncCloudItems,deleteAccount,get user(){return currentUser}};
+  window.MueenFirebase={init,syncItems,login,register,logout,reset,enablePush,getShortcutSetup,rotateShortcutLink,getAccountState,syncCloudItems,deleteAccount,get user(){return currentUser}};
 })();
