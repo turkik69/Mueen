@@ -24,7 +24,7 @@ for(const path of ['/', '/www/']){
 }
 test('new account name appears only after registration and disappears on logout',async({page})=>{
  await page.route('https://www.gstatic.com/**',r=>r.fulfill({body:'',contentType:'text/javascript'}));
- await page.route('**/firebase-adapter.js?v=45',r=>r.fulfill({contentType:'text/javascript',body:`window.MueenFirebase={
+ await page.route('**/firebase-adapter.js*',r=>r.fulfill({contentType:'text/javascript',body:`window.MueenFirebase={
    init:async(_items,_remote,_shortcut,onAccount)=>{window.accountChanged=onAccount;onAccount(null)},
    register:async name=>{document.querySelector('#loginBox').hidden=true;document.querySelector('#userBox').hidden=false;window.accountChanged({displayName:name});return {}},
    logout:async()=>{document.querySelector('#loginBox').hidden=false;document.querySelector('#userBox').hidden=true;window.accountChanged(null)},
